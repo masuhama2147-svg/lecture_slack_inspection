@@ -137,3 +137,62 @@ def test_each_route_reads_its_own_first_stage_prompt(mocker, mode, used, unused)
     assert unused not in loaded
     # ファイルが読めないと空のプロンプトになり、投稿が送られない
     assert "こんにちは" in runtime.requests[0]["messages"][0]["content"][0]["text"]
+
+
+SECOND = "us.amazon.nova-micro-v1:0"
+SAFE = {"decision": "safe", "candidates": [], "reason": "雑談"}
+WARN = {"decision": "warn", "candidates": ["11-v"], "reason": "勧誘"}
+PICKED = {"article_id": "11-v", "reason": "宗教の勧誘にあたる"}
+NO_TOOL = {"output": {"message": {"content": [{"text": "safe"}]}}, "stopReason": "end_turn"}
+
+
+def _detect(runtime, mode="bedrock"):
+    return ViolationDetector(
+        openai_client=BedrockChatClient(runtime), judge_model=MODEL, detection_mode=mode,
+    ).detect("祈りの会に来てください")
+
+
+@pytest.mark.parametrize("first, second", [(SAFE, WARN), (WARN, SAFE)])
+def test_with_a_second_model_a_warning_from_either_one_stands(monkeypatch, first, second):
+    monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
+    runtime = FakeRuntime(_tool_response(first), _tool_response(second), _tool_response(PICKED))
+
+    result = _detect(runtime)
+
+    assert result.is_violation is True
+    assert result.article_id == "11-v"
+    assert [r["modelId"] for r in runtime.requests] == [MODEL, SECOND, MODEL]
+
+
+def test_with_a_second_model_both_safe_is_safe(monkeypatch):
+    monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
+    runtime = FakeRuntime(_tool_response(SAFE), _tool_response(SAFE))
+
+    result = _detect(runtime)
+
+    assert result.is_violation is False
+    assert not result.reason.startswith("LLM判定エラー")
+
+
+def test_one_failed_model_does_not_hide_the_warning_of_the_other(monkeypatch):
+    monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
+    runtime = FakeRuntime(NO_TOOL, _tool_response(WARN), _tool_response(PICKED))
+
+    assert _detect(runtime).is_violation is True
+
+
+def test_when_every_model_fails_it_is_a_failure(monkeypatch):
+    monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
+
+    result = _detect(FakeRuntime(NO_TOOL, NO_TOOL))
+
+    assert result.reason.startswith("LLM判定エラー")
+
+
+def test_the_openai_fallback_route_ignores_the_second_model(monkeypatch):
+    monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
+    runtime = FakeRuntime(_tool_response(SAFE))
+
+    _detect(runtime, mode="luna")
+
+    assert [r["modelId"] for r in runtime.requests] == [MODEL]

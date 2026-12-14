@@ -435,6 +435,20 @@ class ViolationDetector:
             "candidates": candidate_ids,
         }
 
+    def _first_stage(self, model: str, prompt: str, response_format: dict) -> dict:
+        """1 段目の判定を 1 回行う。decision が読めなければ例外にする"""
+        resp = self.client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            response_format=response_format,
+        )
+        content = (resp.choices[0].message.content or "").strip()
+        r = json.loads(content) if content else {}
+        # Bedrock のツール呼び出しは形を保証しない。decision が読めない応答を「違反なし」にしない
+        if r.get("decision") not in ("warn", "safe"):
+            raise ValueError(f"1 段目の decision が無いか想定外の値: {r.get('decision')!r}")
+        return r
+
     def _judge_by_chat_pipeline(self, text: str, articles: list, tag: str = "luna") -> dict:
         articles_text = _articles_text(articles)
 
@@ -470,19 +484,24 @@ class ViolationDetector:
         }
 
         try:
-            resp = self.client.chat.completions.create(
-                model=self.judge_model,
-                messages=[{"role": "user", "content": prompt}],
-                response_format=response_format,
-            )
-            content = (resp.choices[0].message.content or "").strip()
-            r = json.loads(content) if content else {}
+            # Bedrock では 2 つ目のモデルにも同じ質問をし、どれかが warn なら warn にする。
+            # 1 つのモデルだけの場合より見逃しが増えることは無い
+            models = [self.judge_model]
+            if tag == "bedrock" and os.environ.get("BEDROCK_SECOND_MODEL_ID", "").strip():
+                models.append(os.environ["BEDROCK_SECOND_MODEL_ID"].strip())
 
-            decision = r.get("decision")
-            # Bedrock のツール呼び出しは形を保証しない。decision が読めない応答を「違反なし」にしない
-            if decision not in ("warn", "safe"):
-                raise ValueError(f"1 段目の decision が無いか想定外の値: {decision!r}")
-            is_warn = (decision == "warn")
+            answers, errors = [], []
+            for model in models:
+                try:
+                    answers.append(self._first_stage(model, prompt, response_format))
+                except Exception as e:
+                    logger.warning("First-stage judgment failed (%s): %s", model, e)
+                    errors.append(e)
+            if not answers:
+                raise errors[0]
+
+            r = next((a for a in answers if a["decision"] == "warn"), answers[0])
+            is_warn = (r["decision"] == "warn")
             step1_reason = r.get("reason", "")
 
             valid_ids = {a["id"] for a in articles}
