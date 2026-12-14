@@ -156,6 +156,8 @@ npx promptfoo eval --filter-providers bedrock-lite -t datasets/testcases_dev.yam
 ../.venv/bin/python compare.py output/bedrock-lite.json output/candidate.json --split split.json --part dev
 ```
 
+配布のデータは実験で何度も見るので、未見の確認には自作のセット（`self_made/`）を使う。作り方・限界・使い方の決まりは `self_made/README.md`。
+
 ## 新しい方式を評価する
 
 1. `ViolationDetector` に方式を足す（`DETECTION_MODE` の値を増やす）。今の方式は消さない（既存のテストが OpenAI のクライアントを差し替えて動くため）
