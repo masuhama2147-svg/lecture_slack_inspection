@@ -1,0 +1,107 @@
+"""BedrockChatClient（Converse API を chat.completions.create の形で呼ぶ部品）と、Bedrock の判定方式のテスト。"""
+import json
+
+import pytest
+
+from app_inspect.services.bedrock_client import BedrockChatClient
+from app_inspect.services.violation_detector import ViolationDetector
+
+MODEL = "us.amazon.nova-lite-v1:0"
+
+RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "warn_decision_cands",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {"decision": {"type": "string", "enum": ["warn", "safe"]}},
+            "required": ["decision"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+class FakeRuntime:
+    """boto3 の bedrock-runtime の代わり。用意した応答を順に返し、受けた引数を残す"""
+
+    def __init__(self, *responses):
+        self._responses = list(responses)
+        self.requests = []
+
+    def converse(self, **kwargs):
+        self.requests.append(kwargs)
+        return self._responses.pop(0)
+
+
+def _tool_response(payload, in_tokens=120, out_tokens=30):
+    return {
+        "output": {"message": {"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "t1", "name": "tool", "input": payload}},
+        ]}},
+        "stopReason": "tool_use",
+        "usage": {"inputTokens": in_tokens, "outputTokens": out_tokens},
+    }
+
+
+def _create(runtime):
+    return BedrockChatClient(runtime).chat.completions.create(
+        model=MODEL,
+        messages=[{"role": "user", "content": "hello"}],
+        response_format=RESPONSE_FORMAT,
+    )
+
+
+def test_returns_tool_input_as_json_content_with_token_usage():
+    resp = _create(FakeRuntime(_tool_response({"decision": "warn"})))
+
+    assert json.loads(resp.choices[0].message.content) == {"decision": "warn"}
+    assert resp.usage.prompt_tokens == 120
+    assert resp.usage.completion_tokens == 30
+
+
+def test_forces_the_schema_as_a_tool_with_only_the_keys_nova_accepts():
+    runtime = FakeRuntime(_tool_response({"decision": "safe"}))
+
+    _create(runtime)
+
+    sent = runtime.requests[0]
+    assert sent["modelId"] == MODEL
+    assert sent["messages"] == [{"role": "user", "content": [{"text": "hello"}]}]
+    assert sent["toolConfig"]["toolChoice"] == {"tool": {"name": "warn_decision_cands"}}
+    schema = sent["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+    assert set(schema) == {"type", "properties", "required"}
+    assert schema["properties"]["decision"]["enum"] == ["warn", "safe"]
+    assert sent["inferenceConfig"]["temperature"] == 0
+
+
+def test_raises_when_the_model_does_not_call_the_tool():
+    runtime = FakeRuntime({
+        "output": {"message": {"role": "assistant", "content": [{"text": "safe"}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 1, "outputTokens": 1},
+    })
+
+    with pytest.raises(ValueError, match="end_turn"):
+        _create(runtime)
+
+
+def test_bedrock_mode_judges_in_two_steps_without_the_decisions_api(mocker):
+    post = mocker.patch("app_inspect.services.violation_detector.requests.post")
+    runtime = FakeRuntime(
+        _tool_response({"decision": "warn", "candidates": ["11-v", "11-xiii"], "reason": "勧誘"}),
+        _tool_response({"article_id": "11-v", "reason": "宗教の勧誘にあたる"}),
+    )
+    detector = ViolationDetector(
+        openai_client=BedrockChatClient(runtime), judge_model=MODEL, detection_mode="bedrock",
+    )
+
+    result = detector.detect("週末に祈りの会を開きます")
+
+    post.assert_not_called()
+    assert [r["modelId"] for r in runtime.requests] == [MODEL, MODEL]
+    assert result.is_violation is True
+    assert result.article_id == "11-v"
+    assert result.method == "Bedrock"
+    assert "[luna]" not in result.reason
