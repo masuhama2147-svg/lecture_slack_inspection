@@ -30,6 +30,10 @@ _PROMPTS_DIR = os.path.join(_DATA_DIR, "prompts")
 _RESPONSE_FORMAT_PATH = os.path.join(_PROMPTS_DIR, "judge_violation.response_format.json")
 
 _DECISION_TEXT_PLACEHOLDER = "(input の投稿)"
+# Bedrock の確認で選ばせる「投稿者がしていること」。このうち違反を知らせる・注意するだけの投稿は警告しない。
+# ask_rule（可否を尋ねる）は違反の投稿にも同じくらい付くので、警告を残す（docs/final_project/PJT04_experiments.md）
+STANCES = ("act", "report", "remind", "ask_rule")
+TALK_STANCES = ("report", "remind")
 
 _RESPONSE_FORMAT_CACHE: Optional[dict] = None
 
@@ -435,6 +439,42 @@ class ViolationDetector:
             "candidates": candidate_ids,
         }
 
+    def _only_talks_about_violation(self, text: str) -> Optional[str]:
+        """投稿者が違反をしておらず、話しているだけなら、その種類を返す。
+
+        確かめられなかったときは None（警告を残し、見逃しを増やさない側に倒す）。
+        """
+        template = _load_prompt("judge_stance_bedrock.txt")
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "poster_stance",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "stance": {"type": "string", "enum": list(STANCES)},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["stance", "reason"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        try:
+            if _DECISION_TEXT_PLACEHOLDER not in template:
+                raise ValueError("確認のプロンプトが読めない")
+            resp = self.client.chat.completions.create(
+                model=self.judge_model,
+                messages=[{"role": "user", "content": template.replace(_DECISION_TEXT_PLACEHOLDER, text)}],
+                response_format=response_format,
+            )
+            stance = json.loads(resp.choices[0].message.content).get("stance")
+        except Exception as e:
+            logger.warning("Stance check failed, keeping the warning: %s", e)
+            return None
+        return stance if stance in TALK_STANCES else None
+
     def _judge_by_chat_pipeline(self, text: str, articles: list, tag: str = "luna") -> dict:
         articles_text = _articles_text(articles)
 
@@ -504,6 +544,12 @@ class ViolationDetector:
                     candidate_ids = [articles[0]["id"]]
                 else:
                     candidate_ids = []
+
+            # Nova は、違反を知らせる・注意する・尋ねる投稿も warn にしやすい。warn だけを短い質問で確かめる
+            talk = self._only_talks_about_violation(text) if is_warn and tag == "bedrock" else None
+            if talk:
+                is_warn = False
+                step1_reason = f"違反の話をしているだけ（{talk}）"
 
             if is_warn:
                 article_id, step2_reason = self._pick_article(

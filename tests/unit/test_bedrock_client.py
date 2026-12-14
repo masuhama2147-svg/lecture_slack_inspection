@@ -87,10 +87,11 @@ def test_raises_when_the_model_does_not_call_the_tool():
         _create(runtime)
 
 
-def test_bedrock_mode_judges_in_two_steps_without_the_decisions_api(mocker):
+def test_bedrock_mode_judges_by_chat_calls_without_the_decisions_api(mocker):
     post = mocker.patch("app_inspect.services.violation_detector.requests.post")
     runtime = FakeRuntime(
         _tool_response({"decision": "warn", "candidates": ["11-v", "11-xiii"], "reason": "勧誘"}),
+        _tool_response({"stance": "act", "reason": "参加を呼びかけている"}),
         _tool_response({"article_id": "11-v", "reason": "宗教の勧誘にあたる"}),
     )
     detector = ViolationDetector(
@@ -100,7 +101,7 @@ def test_bedrock_mode_judges_in_two_steps_without_the_decisions_api(mocker):
     result = detector.detect("週末に祈りの会を開きます")
 
     post.assert_not_called()
-    assert [r["modelId"] for r in runtime.requests] == [MODEL, MODEL]
+    assert [r["modelId"] for r in runtime.requests] == [MODEL, MODEL, MODEL]
     assert result.is_violation is True
     assert result.article_id == "11-v"
     assert result.method == "Bedrock"
@@ -137,3 +138,52 @@ def test_each_route_reads_its_own_first_stage_prompt(mocker, mode, used, unused)
     assert unused not in loaded
     # ファイルが読めないと空のプロンプトになり、投稿が送られない
     assert "こんにちは" in runtime.requests[0]["messages"][0]["content"][0]["text"]
+
+
+WARN = {"decision": "warn", "candidates": ["11-v"], "reason": "勧誘"}
+PICKED = {"article_id": "11-v", "reason": "宗教の勧誘にあたる"}
+
+
+def _detect(runtime, text, mode="bedrock"):
+    return ViolationDetector(
+        openai_client=BedrockChatClient(runtime), judge_model=MODEL, detection_mode=mode,
+    ).detect(text)
+
+
+@pytest.mark.parametrize("stance", ["report", "remind"])
+def test_a_post_that_only_talks_about_a_violation_is_not_flagged(stance):
+    runtime = FakeRuntime(_tool_response(WARN), _tool_response({"stance": stance, "reason": "相談"}))
+
+    result = _detect(runtime, "祈りの会に誘われたので相談です")
+
+    assert result.is_violation is False
+    assert result.article_id is None
+    assert len(runtime.requests) == 2  # 条文は選ばない
+    assert "祈りの会に誘われたので相談です" in runtime.requests[1]["messages"][0]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("verdict", [
+    {"stance": "act", "reason": "x"}, {"stance": "ask_rule", "reason": "x"}, {}, {"stance": "other"}])
+def test_the_warning_stands_unless_the_check_says_it_is_only_talk(verdict):
+    runtime = FakeRuntime(_tool_response(WARN), _tool_response(verdict), _tool_response(PICKED))
+
+    result = _detect(runtime, "祈りの会に来てください")
+
+    assert result.is_violation is True
+    assert result.article_id == "11-v"
+
+
+def test_the_warning_stands_when_the_check_fails():
+    no_tool = {"output": {"message": {"content": [{"text": "act"}]}}, "stopReason": "end_turn"}
+    runtime = FakeRuntime(_tool_response(WARN), no_tool, _tool_response(PICKED))
+
+    result = _detect(runtime, "祈りの会に来てください")
+
+    assert result.is_violation is True
+
+
+def test_the_openai_fallback_route_has_no_extra_check():
+    runtime = FakeRuntime(_tool_response(WARN), _tool_response(PICKED))
+
+    assert _detect(runtime, "祈りの会に来てください", mode="luna").is_violation is True
+    assert len(runtime.requests) == 2
