@@ -142,6 +142,20 @@ npx promptfoo eval --filter-providers bedrock-lite --repeat 3 --no-cache -o outp
 
 提供元が 2 つ以上の結果を 1 つのファイルに出すと、`summarize.py` が別の回と数えるので、提供元ごとに分けて流す。
 
+## 開発用と確認用に分けて比べる
+
+直すときに見るデータと、最後の確認にだけ使うデータを、シナリオ単位で分ける（同じ内容の 6 言語の訳は同じ側）。
+合格ラインと採る条件は `docs/final_project/PJT04_plan.md`。
+
+```bash
+cd evals/promptfoo
+../.venv/bin/python split.py datasets/testcases.yaml   # → split.json と datasets/testcases_{dev,holdout}.yaml
+# 開発用だけを測る
+npx promptfoo eval --filter-providers bedrock-lite -t datasets/testcases_dev.yaml --no-cache -o output/candidate.json
+# 基準の結果と、投稿ごとに対にして比べる（採る条件を満たさないと終了コード 1）
+../.venv/bin/python compare.py output/bedrock-lite.json output/candidate.json --split split.json --part dev
+```
+
 ## 新しい方式を評価する
 
 1. `ViolationDetector` に方式を足す（`DETECTION_MODE` の値を増やす）。今の方式は消さない（既存のテストが OpenAI のクライアントを差し替えて動くため）
