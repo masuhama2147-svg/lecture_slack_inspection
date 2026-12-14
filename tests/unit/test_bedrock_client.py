@@ -105,3 +105,15 @@ def test_bedrock_mode_judges_in_two_steps_without_the_decisions_api(mocker):
     assert result.article_id == "11-v"
     assert result.method == "Bedrock"
     assert "[luna]" not in result.reason
+
+
+@pytest.mark.parametrize("payload", [{}, {"decision": "violation", "candidates": [], "reason": "x"}])
+def test_an_answer_without_a_valid_decision_is_a_failure_not_a_clean_post(payload):
+    detector = ViolationDetector(
+        openai_client=BedrockChatClient(FakeRuntime(_tool_response(payload))),
+        judge_model=MODEL, detection_mode="bedrock",
+    )
+
+    result = detector.detect("週末に祈りの会を開きます")
+
+    assert result.reason.startswith("LLM判定エラー")

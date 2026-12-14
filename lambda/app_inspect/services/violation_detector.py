@@ -478,6 +478,9 @@ class ViolationDetector:
             r = json.loads(content) if content else {}
 
             decision = r.get("decision")
+            # Bedrock のツール呼び出しは形を保証しない。decision が読めない応答を「違反なし」にしない
+            if decision not in ("warn", "safe"):
+                raise ValueError(f"1 段目の decision が無いか想定外の値: {decision!r}")
             is_warn = (decision == "warn")
             step1_reason = r.get("reason", "")
 
