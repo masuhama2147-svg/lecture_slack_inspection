@@ -10,6 +10,19 @@ providers:
       # model: gpt-6-luna   # 省略時は mode ごとの既定
       workers: 4         # 同時に判定する数。スロットリングが出たら下げる
       # prompts_from_head: true   # プロンプトを git の HEAD の版から読む（既定は作業ツリーの版）
+  # Amazon Bedrock。集計が混ざらないように、--filter-providers で 1 つずつ流して別のファイルに出す（README）
+  - id: file://provider.py
+    label: bedrock-lite
+    config:
+      mode: bedrock
+      model: us.amazon.nova-lite-v1:0
+      workers: 4
+  - id: file://provider.py
+    label: bedrock-micro
+    config:
+      mode: bedrock
+      model: us.amazon.nova-micro-v1:0
+      workers: 4
 
 # 投稿の本文をそのままプロバイダーに渡す
 prompts:

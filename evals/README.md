@@ -128,7 +128,21 @@ npx promptfoo view
 
 ---
 
-## 新しい方式を評価する（例: Amazon Bedrock）
+## Amazon Bedrock で評価する
+
+`mode: bedrock` は、Decisions API が無いので経路 B と同じ 2 段の判定を Nova で行う（`lambda/app_inspect/services/bedrock_client.py`）。プロンプトは OpenAI 版と同じもの。JSON の形はツールの定義として渡し、temperature は 0。
+
+```bash
+cd evals/promptfoo
+export AWS_PROFILE=<講座用のプロファイル> AWS_DEFAULT_REGION=us-east-1   # boto3 は AWS_REGION を読まない
+export PROMPTFOO_PYTHON=$PWD/../.venv/bin/python PROMPTFOO_DISABLE_TELEMETRY=1
+npx promptfoo eval --filter-providers bedrock-lite --repeat 3 --no-cache -o output/bedrock-lite.json
+../.venv/bin/python summarize.py output/bedrock-lite.json
+```
+
+提供元が 2 つ以上の結果を 1 つのファイルに出すと、`summarize.py` が別の回と数えるので、提供元ごとに分けて流す。
+
+## 新しい方式を評価する
 
 1. `ViolationDetector` に方式を足す（`DETECTION_MODE` の値を増やす）。今の方式は消さない（既存のテストが OpenAI のクライアントを差し替えて動くため）
 2. `promptfoo/harness.py` の `MODELS` に方式と既定のモデルを足す。OpenAI 以外のクライアントを使う場合は、`get_client()` と呼び出しの記録（トークン数・時間）、`PRICES` も足す
