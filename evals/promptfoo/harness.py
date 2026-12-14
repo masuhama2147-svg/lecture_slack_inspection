@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -50,13 +51,16 @@ PRICES = {
     ("chat", "us.amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.015, "out": 0.24},
 }
 
-_tl = threading.local()
+# 投稿ごとの呼び出し記録。contextvars なので、判定コードが別のスレッドから呼んだ分も同じ一覧に入る
+_calls_var: ContextVar[list] = ContextVar("calls")
 
 
 def _calls() -> list:
-    if not hasattr(_tl, "calls"):
-        _tl.calls = []
-    return _tl.calls
+    calls = _calls_var.get(None)
+    if calls is None:
+        calls = []
+        _calls_var.set(calls)
+    return calls
 
 
 class _Completions:
@@ -200,16 +204,16 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
-        _tl.calls = []
+        _calls_var.set([])
         det = vd.ViolationDetector(openai_client=client, judge_model=model, detection_mode=mode)
         t0 = time.time()
         try:
             res = det.detect(text)
         except Exception as e:  # detect は通常は例外を外に出さないが、念のため
-            last_err, calls = f"exception: {e}", list(_tl.calls)
+            last_err, calls = f"exception: {e}", list(_calls())
             continue
         sec = round(time.time() - t0, 3)
-        calls = list(_tl.calls)
+        calls = list(_calls())
         if res.reason.startswith(ERROR_PREFIX):
             last_err = res.reason[:300]
             continue

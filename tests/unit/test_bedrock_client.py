@@ -1,5 +1,6 @@
 """BedrockChatClient（Converse API を chat.completions.create の形で呼ぶ部品）と、Bedrock の判定方式のテスト。"""
 import json
+import threading
 
 import pytest
 
@@ -33,6 +34,18 @@ class FakeRuntime:
     def converse(self, **kwargs):
         self.requests.append(kwargs)
         return self._responses.pop(0)
+
+
+class ByModelRuntime:
+    """呼び出しの順ではなく、モデルごとに用意した応答を返す（2 つのモデルは並列に呼ぶので順が決まらない）"""
+
+    def __init__(self, responses):
+        self._responses = {model: list(queue) for model, queue in responses.items()}
+        self.requests = []
+
+    def converse(self, **kwargs):
+        self.requests.append(kwargs)
+        return self._responses[kwargs["modelId"]].pop(0)
 
 
 def _tool_response(payload, in_tokens=120, out_tokens=30):
@@ -155,18 +168,41 @@ def _detect(runtime, mode="bedrock"):
 @pytest.mark.parametrize("first, second", [(SAFE, WARN), (WARN, SAFE)])
 def test_with_a_second_model_a_warning_from_either_one_stands(monkeypatch, first, second):
     monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
-    runtime = FakeRuntime(_tool_response(first), _tool_response(second), _tool_response(PICKED))
+    runtime = ByModelRuntime({
+        MODEL: [_tool_response(first), _tool_response(PICKED)],
+        SECOND: [_tool_response(second)],
+    })
 
     result = _detect(runtime)
 
     assert result.is_violation is True
     assert result.article_id == "11-v"
-    assert [r["modelId"] for r in runtime.requests] == [MODEL, SECOND, MODEL]
+    asked = [r["modelId"] for r in runtime.requests]
+    assert sorted(asked[:2]) == sorted([MODEL, SECOND]) and asked[2:] == [MODEL]
+
+
+def test_the_two_models_are_asked_at_the_same_time(monkeypatch):
+    # app_inspect は時間切れになると投稿が警告されないまま消えるので、2 つ目の分だけ待ち時間を足さない
+    monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
+    both_in_flight = threading.Barrier(2, timeout=2)
+
+    class Runtime(ByModelRuntime):
+        def converse(self, **kwargs):
+            if kwargs["toolConfig"]["tools"][0]["toolSpec"]["name"] == "warn_decision_cands":
+                both_in_flight.wait()  # 順に呼ぶと、相手が来ないまま時間切れになる
+            return super().converse(**kwargs)
+
+    runtime = Runtime({
+        MODEL: [_tool_response(WARN), _tool_response(PICKED)],
+        SECOND: [_tool_response(SAFE)],
+    })
+
+    assert _detect(runtime).is_violation is True
 
 
 def test_with_a_second_model_both_safe_is_safe(monkeypatch):
     monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
-    runtime = FakeRuntime(_tool_response(SAFE), _tool_response(SAFE))
+    runtime = ByModelRuntime({MODEL: [_tool_response(SAFE)], SECOND: [_tool_response(SAFE)]})
 
     result = _detect(runtime)
 
@@ -176,7 +212,7 @@ def test_with_a_second_model_both_safe_is_safe(monkeypatch):
 
 def test_one_failed_model_does_not_hide_the_warning_of_the_other(monkeypatch):
     monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
-    runtime = FakeRuntime(NO_TOOL, _tool_response(WARN), _tool_response(PICKED))
+    runtime = ByModelRuntime({MODEL: [NO_TOOL, _tool_response(PICKED)], SECOND: [_tool_response(WARN)]})
 
     assert _detect(runtime).is_violation is True
 
@@ -184,7 +220,7 @@ def test_one_failed_model_does_not_hide_the_warning_of_the_other(monkeypatch):
 def test_when_every_model_fails_it_is_a_failure(monkeypatch):
     monkeypatch.setenv("BEDROCK_SECOND_MODEL_ID", SECOND)
 
-    result = _detect(FakeRuntime(NO_TOOL, NO_TOOL))
+    result = _detect(ByModelRuntime({MODEL: [NO_TOOL], SECOND: [NO_TOOL]}))
 
     assert result.reason.startswith("LLM判定エラー")
 

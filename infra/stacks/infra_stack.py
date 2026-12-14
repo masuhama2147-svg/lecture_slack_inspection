@@ -157,6 +157,14 @@ class InfraStack(Stack):
             description="Bedrock inference profile ID, used when DetectionMode is bedrock. The us. prefix works in US regions only.",
         )
 
+        bedrock_second_model_id = CfnParameter(
+            self,
+            "BedrockSecondModelId",
+            type="String",
+            default="us.amazon.nova-micro-v1:0",
+            description="Second Bedrock model asked in parallel with BedrockModelId when DetectionMode is bedrock; a warn from either model flags the post. Set to an empty string to use one model only.",
+        )
+
         min_severity_to_alert = CfnParameter(
             self,
             "MinSeverityToAlert",
@@ -198,7 +206,9 @@ class InfraStack(Stack):
                 directory="../lambda/",
                 exclude=["app_alert", "app_oauth", "app_remind", "app_batch", "app_admin"],
             ),
-            timeout=Duration.seconds(30),
+            # 時間切れになった投稿は警告されないまま消える（Slack の再送は handler が読み捨てる）。
+            # API Gateway が 29 秒で打ち切っても Lambda は動き続けるので、LLM の判定が長引く分を見込む
+            timeout=Duration.seconds(60),
             memory_size=512,
             log_retention=logs.RetentionDays.ONE_WEEK,
             environment={
@@ -214,6 +224,7 @@ class InfraStack(Stack):
                 "OPENAI_MODEL": openai_model.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
                 "BEDROCK_MODEL_ID": bedrock_model_id.value_as_string,
+                "BEDROCK_SECOND_MODEL_ID": bedrock_second_model_id.value_as_string,
                 "MIN_SEVERITY_TO_ALERT": min_severity_to_alert.value_as_string,
                 "USE_MOCK_OPENAI": "false",
             },
@@ -340,6 +351,7 @@ class InfraStack(Stack):
                 "NOTION_ARTICLES_DB_ID": notion_articles_db_id.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
                 "BEDROCK_MODEL_ID": bedrock_model_id.value_as_string,
+                "BEDROCK_SECOND_MODEL_ID": bedrock_second_model_id.value_as_string,
                 "USE_MOCK_OPENAI": "false",
                 "BATCH_MAX_MESSAGES_PER_INVOKE": "2000",
                 "BATCH_SLEEP_MS": "100",

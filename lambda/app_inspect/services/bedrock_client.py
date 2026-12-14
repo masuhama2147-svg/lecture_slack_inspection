@@ -18,8 +18,8 @@ MAX_TOKENS = 1000
 # https://docs.aws.amazon.com/nova/latest/userguide/tool-use-definition.html
 _TOP_LEVEL_KEYS = ("type", "properties", "required")
 # 応答が返らない呼び出しは 10 秒で打ち切って再試行する。354 件×3 回の測定（Nova Lite）では、
-# 1 投稿の判定が 10 秒を超えたのは 1062 回のうち 11 回。再試行が重なった最悪の場合は、
-# app_inspect の Lambda の制限（30 秒）を超える（今後の課題）
+# 1 投稿の判定が 10 秒を超えたのは 1062 回のうち 11 回。再試行が重なると 1 回の呼び出しで約 40 秒になり、
+# 判定は 2 段あるので、最悪の場合は app_inspect の Lambda の制限（60 秒）を超える（今後の課題）
 _CLIENT_CONFIG = Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 3, "mode": "standard"})
 
 

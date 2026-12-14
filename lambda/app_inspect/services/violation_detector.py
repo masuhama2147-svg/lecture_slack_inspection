@@ -4,6 +4,8 @@
 context が十分広いモデルを用いる前提かつ、条文数も少数 (24+α) なので、
 articles.json + extra_articles (WS ローカルルール) を全部 LLM に渡す方式に統一。
 """
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from functools import lru_cache
 import json
 import logging
@@ -449,6 +451,20 @@ class ViolationDetector:
             raise ValueError(f"1 段目の decision が無いか想定外の値: {r.get('decision')!r}")
         return r
 
+    def _ask_first_stage(self, models: list, prompt: str, response_format: dict) -> list:
+        """モデルごとに、1 段目の結果を取り出す関数を返す（失敗は取り出すときに例外になる）。
+
+        2 つ以上は同時に呼ぶ。順に呼ぶと待ち時間が足し算になり、Lambda が時間切れになった投稿は
+        警告されないまま消える。
+        """
+        if len(models) == 1:
+            return [lambda: self._first_stage(models[0], prompt, response_format)]
+        # copy_context: 評価の呼び出し記録（contextvars）を別のスレッドにも引き継ぐ
+        with ThreadPoolExecutor(max_workers=len(models)) as pool:
+            futures = [pool.submit(copy_context().run, self._first_stage, m, prompt, response_format)
+                       for m in models]
+        return [f.result for f in futures]
+
     def _judge_by_chat_pipeline(self, text: str, articles: list, tag: str = "luna") -> dict:
         articles_text = _articles_text(articles)
 
@@ -491,9 +507,9 @@ class ViolationDetector:
                 models.append(os.environ["BEDROCK_SECOND_MODEL_ID"].strip())
 
             answers, errors = [], []
-            for model in models:
+            for model, ask in zip(models, self._ask_first_stage(models, prompt, response_format)):
                 try:
-                    answers.append(self._first_stage(model, prompt, response_format))
+                    answers.append(ask())
                 except Exception as e:
                     logger.warning("First-stage judgment failed (%s): %s", model, e)
                     errors.append(e)
