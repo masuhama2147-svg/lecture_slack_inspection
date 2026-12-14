@@ -10,6 +10,7 @@ from openai import OpenAI
 
 from common.observability import build_context, log_info, log_error, emit_metric, Timer
 from common.notion_client import NotionClient
+from app_inspect.services.bedrock_client import BedrockChatClient, bedrock_model_from_env
 from app_inspect.services.moderation import run_moderation
 from app_inspect.services.models import severity_rank, ModerationResult
 from .services.config import load_config
@@ -35,7 +36,13 @@ def lambda_handler(event: dict, context: Any) -> dict:
 
         cfg = load_config(team_id)
         slack = WebClient(token=cfg.slack_bot_token)
-        openai_client = None if cfg.use_mock_openai else OpenAI(api_key=cfg.openai_api_key)
+        llm_client, llm_model = None, None
+        if not cfg.use_mock_openai:
+            bedrock_model = bedrock_model_from_env()
+            if bedrock_model:
+                llm_client, llm_model = BedrockChatClient(), bedrock_model
+            else:
+                llm_client, llm_model = OpenAI(api_key=cfg.openai_api_key), cfg.openai_model
         notion = NotionClient(cfg.notion_api_key, cfg.notion_db_id, cfg.notion_articles_db_id) if not dry_run else None
 
         scanned = 0
@@ -54,7 +61,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
             if not text:
                 continue
 
-            result = _moderate(cfg, openai_client, text)
+            result = _moderate(cfg, llm_client, text, llm_model)
             if not result.is_violation:
                 continue
 
@@ -102,7 +109,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
         return _error(str(e))
 
 
-def _moderate(cfg, openai_client, text: str) -> ModerationResult:
+def _moderate(cfg, llm_client, text: str, llm_model: Optional[str] = None) -> ModerationResult:
     if cfg.use_mock_openai:
         is_mock = "違反" in text
         return ModerationResult(
@@ -116,8 +123,8 @@ def _moderate(cfg, openai_client, text: str) -> ModerationResult:
             method="バッチLLM",
         )
     result = run_moderation(
-        openai_client,
-        cfg.openai_model,
+        llm_client,
+        llm_model or cfg.openai_model,
         text,
     )
     if result.is_violation:
