@@ -117,3 +117,23 @@ def test_an_answer_without_a_valid_decision_is_a_failure_not_a_clean_post(payloa
     result = detector.detect("週末に祈りの会を開きます")
 
     assert result.reason.startswith("LLM判定エラー")
+
+
+@pytest.mark.parametrize("mode, used, unused", [
+    ("bedrock", "judge_decision_bedrock.txt", "judge_decision.txt"),
+    ("luna", "judge_decision.txt", "judge_decision_bedrock.txt"),
+])
+def test_each_route_reads_its_own_first_stage_prompt(mocker, mode, used, unused):
+    from app_inspect.services import violation_detector as vd
+    spy = mocker.spy(vd, "_load_prompt")
+    runtime = FakeRuntime(_tool_response({"decision": "safe", "candidates": [], "reason": "雑談"}))
+
+    ViolationDetector(
+        openai_client=BedrockChatClient(runtime), judge_model=MODEL, detection_mode=mode,
+    ).detect("こんにちは")
+
+    loaded = [c.args[0] for c in spy.call_args_list]
+    assert used in loaded
+    assert unused not in loaded
+    # ファイルが読めないと空のプロンプトになり、投稿が送られない
+    assert "こんにちは" in runtime.requests[0]["messages"][0]["content"][0]["text"]

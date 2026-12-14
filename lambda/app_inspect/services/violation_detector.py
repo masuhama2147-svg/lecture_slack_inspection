@@ -438,7 +438,8 @@ class ViolationDetector:
     def _judge_by_chat_pipeline(self, text: str, articles: list, tag: str = "luna") -> dict:
         articles_text = _articles_text(articles)
 
-        template = _load_prompt("judge_decision.txt")
+        # Bedrock は専用のプロンプトを使う。OpenAI の経路（Decisions と予備経路）の判定は変えない
+        template = _load_prompt("judge_decision_bedrock.txt" if tag == "bedrock" else "judge_decision.txt")
         part1 = _render_template(template, articles_text=articles_text).replace(
             _DECISION_TEXT_PLACEHOLDER, text
         )
