@@ -232,3 +232,45 @@ def test_the_openai_fallback_route_ignores_the_second_model(monkeypatch):
     _detect(runtime, mode="luna")
 
     assert [r["modelId"] for r in runtime.requests] == [MODEL]
+
+
+def _first_stage_schema(runtime):
+    request = next(r for r in runtime.requests
+                   if r["toolConfig"]["tools"][0]["toolSpec"]["name"] == "warn_decision_cands")
+    return request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+
+
+def test_bedrock_first_asks_what_the_poster_is_doing():
+    # 実験 8: Nova は指定した順ではなく、キー名のハッシュの順に書く。summary はその先頭になるので、
+    # 条文や理由の前に「投稿者自身が何をしているか」を 1 文で書かせられる。通報や相談を違反にしない狙い
+    runtime = FakeRuntime(_tool_response(SAFE))
+
+    _detect(runtime)
+
+    schema = _first_stage_schema(runtime)
+    assert list(schema["properties"])[0] == "summary"
+    assert schema["properties"]["summary"]["type"] == "string"
+    assert "投稿者自身" in schema["properties"]["summary"]["description"]
+    assert set(schema["required"]) == {"summary", "decision", "candidates", "reason"}
+    assert schema["properties"]["decision"]["enum"] == ["warn", "safe"]
+
+
+def test_the_openai_route_does_not_ask_for_a_summary():
+    # OpenAI の経路（予備）の判定は変えない
+    runtime = FakeRuntime(_tool_response(SAFE))
+
+    _detect(runtime, mode="luna")
+
+    schema = _first_stage_schema(runtime)
+    assert "summary" not in schema["properties"]
+    assert set(schema["required"]) == {"decision", "candidates", "reason"}
+
+
+def test_an_answer_that_leaves_out_the_summary_still_counts():
+    # summary は判定には使わない。書き忘れた応答を失敗にして、警告を落とさない
+    runtime = FakeRuntime(_tool_response(WARN), _tool_response(PICKED))
+
+    result = _detect(runtime)
+
+    assert result.is_violation is True
+    assert result.article_id == "11-v"

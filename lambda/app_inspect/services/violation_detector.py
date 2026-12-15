@@ -25,6 +25,15 @@ DECISION_WARN_THRESHOLD = 0.5
 
 TOP_K = 3
 
+# Bedrock の 1 段目で最初に書かせる要約。説明の文は実験 8 で測った文のまま（変えたら測り直す）
+_BEDROCK_SUMMARY_PROPERTY = {
+    "type": "string",
+    "description": (
+        "この投稿で投稿者自身がしていることを 1 文で。"
+        "ほかの人の行為を知らせる・相談する・注意する・可否を尋ねるだけなら、そう書く"
+    ),
+}
+
 _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 _COMMON_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "common", "data")
 
@@ -498,6 +507,14 @@ class ViolationDetector:
                 },
             },
         }
+
+        if tag == "bedrock":
+            # 実験 8（PJT04_experiments.md）。Nova はスキーマのキーを指定した順ではなく、キー名の
+            # ハッシュの順に書く。summary はその先頭になるので、条文や理由より前に「投稿者自身が
+            # 何をしているか」を 1 文で書かせられる。判定には使わない（書き忘れても失敗にしない）
+            schema = response_format["json_schema"]["schema"]
+            schema["properties"] = {"summary": _BEDROCK_SUMMARY_PROPERTY, **schema["properties"]}
+            schema["required"] = list(schema["properties"])
 
         try:
             # Bedrock では 2 つ目のモデルにも同じ質問をし、どれかが warn なら warn にする。

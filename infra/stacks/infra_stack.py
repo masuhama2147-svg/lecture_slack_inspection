@@ -161,8 +161,8 @@ class InfraStack(Stack):
             self,
             "BedrockSecondModelId",
             type="String",
-            default="us.amazon.nova-micro-v1:0",
-            description="Second Bedrock model asked in parallel with BedrockModelId when DetectionMode is bedrock; a warn from either model flags the post. Set to an empty string to use one model only.",
+            default="",
+            description="Optional second Bedrock model asked in parallel with BedrockModelId when DetectionMode is bedrock; a warn from either model flags the post. Empty (default) = one model only, which measured better than two models once the model writes a summary first (docs/final_project/PJT04_experiments.md, experiment 8).",
         )
 
         min_severity_to_alert = CfnParameter(
