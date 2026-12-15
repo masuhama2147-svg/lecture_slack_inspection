@@ -39,9 +39,9 @@ cd evals/promptfoo
 export AWS_PROFILE=<講座用のプロファイル> AWS_DEFAULT_REGION=us-east-1
 export PROMPTFOO_PYTHON=$PWD/../.venv/bin/python PROMPTFOO_DISABLE_TELEMETRY=1
 ../.venv/bin/python load_dataset.py ../self_made/posts.jsonl --output datasets/testcases_self_made.yaml
-# 基準（Nova Lite だけ）
+# 採用中の方式（Nova Lite だけ。最初に summary を書かせる）
 npx promptfoo eval --filter-providers bedrock-lite -t datasets/testcases_self_made.yaml --repeat 3 --no-cache -o output/selfmade-lite.json
-# 2 つのモデルのどちらかが warn なら warn
+# 比べる相手: 2 つ目のモデルも呼び、どちらかが warn なら warn（採用していない。実験 6・8）
 BEDROCK_SECOND_MODEL_ID=us.amazon.nova-micro-v1:0 \
   npx promptfoo eval --filter-providers bedrock-lite -t datasets/testcases_self_made.yaml --repeat 3 --no-cache -o output/selfmade-union.json
 ../.venv/bin/python compare.py output/selfmade-lite.json output/selfmade-union.json
